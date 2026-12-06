@@ -4,9 +4,12 @@ import android.annotation.SuppressLint
 import android.net.Uri
 import android.os.Message
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.PointerIcon as AndroidPointerIcon
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
+import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -117,6 +120,97 @@ object LocalPopupRouter {
 }
 
 /**
+ * Maps CSS `cursor` values reported by VS Code / Monaco on hover to native Android
+ * `PointerIcon` types so mouse cursors (I-beam, resize arrows, hand, etc.) update
+ * immediately on hover without requiring a click.
+ */
+object CssCursorMapper {
+    fun toAndroidPointerIconType(cssCursor: String?): Int {
+        return when (cssCursor?.trim()?.lowercase()) {
+            "text", "vertical-text" -> AndroidPointerIcon.TYPE_TEXT
+            "ew-resize", "col-resize", "e-resize", "w-resize" -> AndroidPointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW
+            "ns-resize", "row-resize", "n-resize", "s-resize" -> AndroidPointerIcon.TYPE_VERTICAL_DOUBLE_ARROW
+            "nesw-resize", "ne-resize", "sw-resize" -> AndroidPointerIcon.TYPE_TOP_RIGHT_DIAGONAL_DOUBLE_ARROW
+            "nwse-resize", "nw-resize", "se-resize" -> AndroidPointerIcon.TYPE_TOP_LEFT_DIAGONAL_DOUBLE_ARROW
+            "pointer" -> AndroidPointerIcon.TYPE_HAND
+            "grab" -> AndroidPointerIcon.TYPE_GRAB
+            "grabbing" -> AndroidPointerIcon.TYPE_GRABBING
+            "move", "all-scroll" -> AndroidPointerIcon.TYPE_ALL_SCROLL
+            "not-allowed", "no-drop" -> AndroidPointerIcon.TYPE_NO_DROP
+            "wait", "progress" -> AndroidPointerIcon.TYPE_WAIT
+            "crosshair" -> AndroidPointerIcon.TYPE_CROSSHAIR
+            "zoom-in" -> AndroidPointerIcon.TYPE_ZOOM_IN
+            "zoom-out" -> AndroidPointerIcon.TYPE_ZOOM_OUT
+            "help" -> AndroidPointerIcon.TYPE_HELP
+            "copy" -> AndroidPointerIcon.TYPE_COPY
+            "alias" -> AndroidPointerIcon.TYPE_ALIAS
+            "cell" -> AndroidPointerIcon.TYPE_CELL
+            else -> AndroidPointerIcon.TYPE_ARROW
+        }
+    }
+
+    /**
+     * Injected once per page load; tracks pointer hover via rAF-throttled pointermove
+     * and notifies AndroidCursorBridge only when the resolved CSS cursor actually changes.
+     */
+    val HOVER_TRACKER_JS: String = """
+        (function() {
+          if (window.__vscode4gbCursorTrackerInstalled) return;
+          window.__vscode4gbCursorTrackerInstalled = true;
+          var lastCursor = '';
+          var rafPending = false;
+          var lastX = 0, lastY = 0;
+
+          function resolveCursor(x, y) {
+            var el = document.elementFromPoint(x, y);
+            if (!el) return 'default';
+            if (el.classList) {
+              if (el.classList.contains('monaco-sash')) {
+                return el.classList.contains('horizontal') ? 'ns-resize' : 'ew-resize';
+              }
+            }
+            var cur = window.getComputedStyle(el).cursor || 'default';
+            if (cur === 'auto' && el.closest && el.closest('.monaco-editor .view-lines')) {
+              return 'text';
+            }
+            return cur;
+          }
+
+          function flush() {
+            rafPending = false;
+            try {
+              var c = resolveCursor(lastX, lastY);
+              if (c !== lastCursor) {
+                lastCursor = c;
+                if (window.AndroidCursorBridge && window.AndroidCursorBridge.setCursor) {
+                  window.AndroidCursorBridge.setCursor(c);
+                }
+              }
+            } catch (e) {}
+          }
+
+          document.addEventListener('pointermove', function(e) {
+            lastX = e.clientX;
+            lastY = e.clientY;
+            if (!rafPending) {
+              rafPending = true;
+              requestAnimationFrame(flush);
+            }
+          }, { passive: true, capture: true });
+
+          document.addEventListener('pointerleave', function() {
+            if (lastCursor !== 'default') {
+              lastCursor = 'default';
+              if (window.AndroidCursorBridge && window.AndroidCursorBridge.setCursor) {
+                window.AndroidCursorBridge.setCursor('default');
+              }
+            }
+          }, { passive: true });
+        })();
+    """.trimIndent()
+}
+
+/**
  * Chrome-free, native-feeling full-screen VS Code IDE host.
  * No extra top toolbar or floating buttons — behaves like a standalone native Android desktop app.
  */
@@ -186,6 +280,7 @@ fun WebViewIdeHost(
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
+                            view?.evaluateJavascript(CssCursorMapper.HOVER_TRACKER_JS, null)
                             view?.requestFocus()
                         }
                     }
@@ -366,10 +461,27 @@ private class IdeWebView(
     private val shortcutConfigProvider: () -> ShortcutConfig
 ) : WebView(context) {
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @Volatile
+    private var currentPointerIconType: Int = AndroidPointerIcon.TYPE_ARROW
+
+    private inner class CursorBridge {
+        @JavascriptInterface
+        fun setCursor(cssCursor: String?) {
+            val nextType = CssCursorMapper.toAndroidPointerIconType(cssCursor)
+            if (nextType != currentPointerIconType) {
+                currentPointerIconType = nextType
+                post {
+                    pointerIcon = AndroidPointerIcon.getSystemIcon(context, nextType)
+                }
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
     fun configureIdeSettings(zoomPercent: Int) {
         isFocusable = true
         isFocusableInTouchMode = true
+        addJavascriptInterface(CursorBridge(), "AndroidCursorBridge")
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(this@IdeWebView, true)
@@ -390,6 +502,10 @@ private class IdeWebView(
             displayZoomControls = false
             textZoom = zoomPercent
         }
+    }
+
+    override fun onResolvePointerIcon(event: MotionEvent?, pointerIndex: Int): AndroidPointerIcon {
+        return AndroidPointerIcon.getSystemIcon(context, currentPointerIconType)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

@@ -377,6 +377,34 @@ class IdeViewModelTest {
         assertEquals("My Googlebook VM", vm.uiState.value.profiles.first().name)
         assertNull(vm.uiState.value.bannerMessage)
     }
+
+    @Test
+    fun cssCursorMapper_mapsEditorResizeAndPointerCursors() {
+        assertEquals(
+            android.view.PointerIcon.TYPE_TEXT,
+            dev.vscode4googlebook.ide.ui.components.CssCursorMapper.toAndroidPointerIconType("text")
+        )
+        assertEquals(
+            android.view.PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW,
+            dev.vscode4googlebook.ide.ui.components.CssCursorMapper.toAndroidPointerIconType("ew-resize")
+        )
+        assertEquals(
+            android.view.PointerIcon.TYPE_HORIZONTAL_DOUBLE_ARROW,
+            dev.vscode4googlebook.ide.ui.components.CssCursorMapper.toAndroidPointerIconType("col-resize")
+        )
+        assertEquals(
+            android.view.PointerIcon.TYPE_VERTICAL_DOUBLE_ARROW,
+            dev.vscode4googlebook.ide.ui.components.CssCursorMapper.toAndroidPointerIconType("ns-resize")
+        )
+        assertEquals(
+            android.view.PointerIcon.TYPE_HAND,
+            dev.vscode4googlebook.ide.ui.components.CssCursorMapper.toAndroidPointerIconType("pointer")
+        )
+        assertEquals(
+            android.view.PointerIcon.TYPE_ARROW,
+            dev.vscode4googlebook.ide.ui.components.CssCursorMapper.toAndroidPointerIconType("default")
+        )
+    }
 }
 
 private class FakeHealthChecker : HealthChecker {
